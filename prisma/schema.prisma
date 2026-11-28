@@ -339,6 +339,12 @@ model KnittingDayEntry {
   date        DateTime    @db.Date
   outputKg    Decimal     @db.Decimal(14, 3)
   rollCount   Int
+  /// The Day shift's (9 AM – 9 PM) and Night shift's (9 PM – 9 AM) share of the day; `outputKg` / `rollCount` are
+  /// their sums. Null on days entered before shifts were split (whole day only).
+  dayKg       Decimal?    @db.Decimal(14, 3)
+  dayRolls    Int?
+  nightKg     Decimal?    @db.Decimal(14, 3)
+  nightRolls  Int?
   /// The yarn the machine used that day, entered at day end; taken as the fabric's weight when not entered.
   yarnUsedKg  Decimal?    @db.Decimal(14, 3)
   warehouseId String

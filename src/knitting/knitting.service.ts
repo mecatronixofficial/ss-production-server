@@ -77,7 +77,7 @@ function runView(run: RunRow) {
   const outputKg = num(run.outputKg);
   const knittingCharge = num(run.knittingCharge);
   const totalCost = round(yarnCost + (knittingCharge ?? 0), 2);
-  const days = run.days.map((day) => ({ id: day.id, date: isoDay(day.date), outputKg: Number(day.outputKg), rollCount: day.rollCount, yarnUsedKg: num(day.yarnUsedKg), warehouse: day.warehouse, notes: day.notes }));
+  const days = run.days.map((day) => ({ id: day.id, date: isoDay(day.date), outputKg: Number(day.outputKg), rollCount: day.rollCount, dayKg: num(day.dayKg), dayRolls: day.dayRolls, nightKg: num(day.nightKg), nightRolls: day.nightRolls, yarnUsedKg: num(day.yarnUsedKg), warehouse: day.warehouse, notes: day.notes }));
   const worked = days.filter((day) => day.outputKg > EMPTY);
   const { productionFlow, ...rest } = run;
   return {
@@ -107,7 +107,15 @@ function runView(run: RunRow) {
   };
 }
 
-type Production = { outputKg: number; rollCount: number; yarnUsedKg?: number; notes?: string };
+type Production = { outputKg: number; rollCount: number; dayKg?: number; dayRolls?: number; nightKg?: number; nightRolls?: number; yarnUsedKg?: number; notes?: string };
+
+/** A line's Day / Night split, when one was entered: KG and rolls of both shifts, whose sums are the day's. */
+function shiftSplit(line: Production) {
+  const given = [line.dayKg, line.dayRolls, line.nightKg, line.nightRolls];
+  if (given.every((value) => value === undefined || value === null)) return null;
+  if (given.some((value) => value === undefined || value === null)) throw new BadRequestException('Enter the KG and rolls of both the Day and the Night shift');
+  return { dayKg: line.dayKg!, dayRolls: line.dayRolls!, nightKg: line.nightKg!, nightRolls: line.nightRolls! };
+}
 
 @Injectable()
 export class KnittingService {
@@ -342,12 +350,15 @@ export class KnittingService {
     if (inFuture(date)) throw new BadRequestException(`${isoDay(date)} is still to come`);
     if (run.stockTxnId) throw new BadRequestException(`${run.runNo} was finished in one go before day entries; undo its finish to enter days`);
     this.assertTaskAtKnitting(run);
+    const split = shiftSplit(line);
+    if (split) line = { ...line, outputKg: Math.round((split.dayKg + split.nightKg) * 1000) / 1000, rollCount: split.dayRolls + split.nightRolls };
+    const shifts = split ?? { dayKg: null, dayRolls: null, nightKg: null, nightRolls: null };
 
     const key = { runId_date: { runId: run.id, date } };
     const existing = await tx.knittingDayEntry.findUnique({ where: key, select: { outputKg: true, warehouseId: true, stockTxnId: true } });
     // Same weight into the same warehouse: the stock stays as it is (it may already be issued on), only rolls and note change.
     if (existing && Math.abs(Number(existing.outputKg) - line.outputKg) < EMPTY && existing.warehouseId === warehouse.id) {
-      await tx.knittingDayEntry.update({ where: key, data: { rollCount: line.rollCount, yarnUsedKg: line.yarnUsedKg ?? null, notes: line.notes?.trim() || null } });
+      await tx.knittingDayEntry.update({ where: key, data: { rollCount: line.rollCount, ...shifts, yarnUsedKg: line.yarnUsedKg ?? null, notes: line.notes?.trim() || null } });
       return;
     }
     if (existing?.stockTxnId) await this.inventory.removeInWithin(tx, existing.stockTxnId, user.id);
@@ -371,7 +382,7 @@ export class KnittingService {
             tx,
           )
         : null;
-    const data = { outputKg: line.outputKg, rollCount: line.rollCount, yarnUsedKg: line.yarnUsedKg ?? null, warehouseId: warehouse.id, stockTxnId: txn?.id ?? null, notes: line.notes?.trim() || null };
+    const data = { outputKg: line.outputKg, rollCount: line.rollCount, ...shifts, yarnUsedKg: line.yarnUsedKg ?? null, warehouseId: warehouse.id, stockTxnId: txn?.id ?? null, notes: line.notes?.trim() || null };
     await tx.knittingDayEntry.upsert({ where: key, create: { runId: run.id, date, createdById: user.id, ...data }, update: data });
   }
 
