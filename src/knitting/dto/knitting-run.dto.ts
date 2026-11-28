@@ -54,6 +54,11 @@ export class DayLineDto {
   @IsUUID() runId!: string;
   @IsNumber({ maxDecimalPlaces: 3 }) @Min(0) outputKg!: number;
   @IsInt() @Min(0) rollCount!: number;
+  /** The Day and Night shifts' share. Given together; the day's KG and rolls are then their sums. */
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 3 }) @Min(0) dayKg?: number;
+  @IsOptional() @IsInt() @Min(0) dayRolls?: number;
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 3 }) @Min(0) nightKg?: number;
+  @IsOptional() @IsInt() @Min(0) nightRolls?: number;
   /** The yarn the machine used that day; the fabric's weight is taken when left out. */
   @IsOptional() @IsNumber({ maxDecimalPlaces: 3 }) @Min(0) yarnUsedKg?: number;
   @IsOptional() @IsString() @MaxLength(500) notes?: string;

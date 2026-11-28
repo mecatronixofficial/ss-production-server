@@ -25,6 +25,8 @@ export function machineReportDates(from: string, to: string) {
 }
 
 type Work = { days: Set<string>; fabricKg: number; yarnKg: number; rolls: number; charges: Prisma.Decimal };
+/** One machine on one production day, for the sheet: its Day and Night shifts, or the whole day when not split. */
+type Cell = { date: string; machineId: string; dayKg: number; dayRolls: number; nightKg: number; nightRolls: number; unsplitKg: number; unsplitRolls: number };
 type Daily = { date: string; machines: Set<string>; fabricKg: number; yarnKg: number; rolls: number; charges: Prisma.Decimal };
 
 /** Uncapped date-filtered production; independent of the recent board and runs register. */
@@ -35,7 +37,7 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
     prisma.machine.findMany({ select: { id: true, code: true, name: true, status: true }, orderBy: { code: 'asc' } }),
     prisma.knittingDayEntry.findMany({
       where: { date, ...(query.machineId ? { run: scope } : {}) },
-      select: { date: true, outputKg: true, yarnUsedKg: true, rollCount: true, run: { select: { machineId: true, ratePerKg: true } } },
+      select: { date: true, outputKg: true, yarnUsedKg: true, rollCount: true, dayKg: true, dayRolls: true, nightKg: true, nightRolls: true, run: { select: { machineId: true, ratePerKg: true } } },
     }),
     prisma.knittingRun.findMany({
       where: { ...scope, status: 'FINISHED', finishedAt: date, days: { none: {} } },
@@ -46,6 +48,23 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
   if (query.machineId && !machines.some((machine) => machine.id === query.machineId)) throw new NotFoundException('Machine not found');
   const work = new Map<string, Work>();
   const daily = new Map<string, Daily>();
+  const cells = new Map<string, Cell>();
+  /** Adds to the sheet; a machine with two runs on one day (a change of machine) sums them. */
+  const addCell = (machineId: string, when: Date, shifts: { dayKg: number; dayRolls: number; nightKg: number; nightRolls: number } | null, kg: number, rolls: number) => {
+    const date = iso(when);
+    const key = `${date}|${machineId}`;
+    const cell = cells.get(key) ?? { date, machineId, dayKg: 0, dayRolls: 0, nightKg: 0, nightRolls: 0, unsplitKg: 0, unsplitRolls: 0 };
+    if (shifts) {
+      cell.dayKg += shifts.dayKg;
+      cell.dayRolls += shifts.dayRolls;
+      cell.nightKg += shifts.nightKg;
+      cell.nightRolls += shifts.nightRolls;
+    } else {
+      cell.unsplitKg += kg;
+      cell.unsplitRolls += rolls;
+    }
+    cells.set(key, cell);
+  };
   const add = (machineId: string, when: Date, fabricKg: number, yarnKg: number, rolls: number, charges: Prisma.Decimal) => {
     const key = iso(when);
     const machine = work.get(machineId) ?? { days: new Set<string>(), fabricKg: 0, yarnKg: 0, rolls: 0, charges: new Prisma.Decimal(0) };
@@ -76,6 +95,11 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
     const fabricKg = Number(entry.outputKg);
     const charges = entry.outputKg.mul(entry.run.ratePerKg).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     add(entry.run.machineId, entry.date, fabricKg, Number(entry.yarnUsedKg ?? entry.outputKg), entry.rollCount, charges);
+    const split =
+      entry.dayKg !== null && entry.nightKg !== null
+        ? { dayKg: Number(entry.dayKg), dayRolls: entry.dayRolls ?? 0, nightKg: Number(entry.nightKg), nightRolls: entry.nightRolls ?? 0 }
+        : null;
+    addCell(entry.run.machineId, entry.date, split, fabricKg, entry.rollCount);
   }
   // A historical finish counts once, only when that run has no day entries.
   for (const run of oneGo)
@@ -88,6 +112,7 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
         run.rollCount ?? 0,
         run.knittingCharge ?? new Prisma.Decimal(0),
       );
+      addCell(run.machineId, run.finishedAt, null, Number(run.outputKg ?? 0), run.rollCount ?? 0);
     }
   const finishedBy = new Map(finished.map((row) => [row.machineId, row._count._all]));
   const rows = machines
@@ -129,6 +154,17 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
       machinesWorked: day.machines.size,
       charges: pricesShown ? Number(day.charges.toFixed(2)) : null,
     })),
+    /** Machine × production day, Day and Night shifts apart (`unsplit*`: days entered as a whole day). */
+    sheet: [...cells.values()]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((cell) => ({
+        ...cell,
+        dayKg: round(cell.dayKg),
+        nightKg: round(cell.nightKg),
+        unsplitKg: round(cell.unsplitKg),
+        totalKg: round(cell.dayKg + cell.nightKg + cell.unsplitKg),
+        totalRolls: cell.dayRolls + cell.nightRolls + cell.unsplitRolls,
+      })),
     totals: {
       fabricKg,
       yarnKg: round(rows.reduce((sum, row) => sum + row.yarnKg, 0)),

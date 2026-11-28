@@ -47,6 +47,19 @@ function database() {
 }
 
 describe('machine production reports', () => {
+  it('puts Day and Night shifts on the sheet, a whole-day entry apart', async () => {
+    const prisma = database();
+    prisma.knittingDayEntry.findMany.mockResolvedValue([
+      { date: new Date('2024-02-01'), outputKg: dec(15), yarnUsedKg: null, rollCount: 3, dayKg: dec(10), dayRolls: 2, nightKg: dec(5), nightRolls: 1, run: { machineId: 'a', ratePerKg: dec(2) } },
+      { date: new Date('2024-02-01'), outputKg: dec(7), yarnUsedKg: null, rollCount: 1, dayKg: null, dayRolls: null, nightKg: null, nightRolls: null, run: { machineId: 'a', ratePerKg: dec(2) } },
+    ]);
+    prisma.knittingRun.findMany.mockResolvedValue([]);
+    const report = await machineProductionReport(prisma as unknown as PrismaService, plainToInstance(MachineReportQueryDto, period), false);
+    expect(report.sheet).toEqual([
+      { date: '2024-02-01', machineId: 'a', dayKg: 10, dayRolls: 2, nightKg: 5, nightRolls: 1, unsplitKg: 7, unsplitRolls: 1, totalKg: 22, totalRolls: 4 },
+    ]);
+  });
+
   it('includes the whole end date and a leap day', () => {
     const range = machineReportDates('2024-02-28', '2024-02-29');
     expect(range.gte.toISOString()).toBe('2024-02-28T00:00:00.000Z');
