@@ -5,7 +5,7 @@ import { CurrentUser } from '../common/decorators/current-user.decorator';
 import { Roles } from '../common/decorators/roles.decorator';
 import { RolesGuard } from '../common/guards/roles.guard';
 import { ADMIN_ROLES, GODOWN_ROLES, GODOWN_VIEW_ROLES } from '../common/roles';
-import { YarnReceiptDto } from './dto/yarn-receipt.dto';
+import { UpdateYarnCountDto, YarnCountDto, YarnReceiptDto } from './dto/yarn-receipt.dto';
 import { YarnReceiptsService } from './yarn-receipts.service';
 
 /** The yarn received register: the godown records each mill delivery; rates and amounts are for admins. */
@@ -36,6 +36,37 @@ export class YarnReceiptsController {
   @Get('directory')
   directory() {
     return this.s.directory();
+  }
+
+  /** `?name=`: the party a yarn came from, for its details in the register (contact, GST, address). */
+  @Get('party')
+  party(@Query('name') name: string | undefined) {
+    return this.s.party(name ?? '');
+  }
+
+  /** The yarn count master: every count, with how much of each has been received. */
+  @Get('counts')
+  counts() {
+    return this.s.counts();
+  }
+
+  @Post('counts')
+  @Roles(...GODOWN_ROLES)
+  addCount(@Body() dto: YarnCountDto, @CurrentUser() user: AuthUser) {
+    return this.s.addCount(dto, user);
+  }
+
+  @Patch('counts/:id')
+  @Roles(...GODOWN_ROLES)
+  updateCount(@Param('id', ParseUUIDPipe) id: string, @Body() dto: UpdateYarnCountDto, @CurrentUser() user: AuthUser) {
+    return this.s.updateCount(id, dto, user);
+  }
+
+  /** Removes a count never received; a used one can only be hidden. */
+  @Delete('counts/:id')
+  @Roles(...ADMIN_ROLES)
+  removeCount(@Param('id', ParseUUIDPipe) id: string, @CurrentUser() user: AuthUser) {
+    return this.s.removeCount(id, user);
   }
 
   @Get(':id')

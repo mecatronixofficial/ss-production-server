@@ -34,7 +34,8 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
   const date = machineReportDates(query.from, query.to);
   const scope = query.machineId ? { machineId: query.machineId } : {};
   const [machines, entries, oneGo, finished] = await Promise.all([
-    prisma.machine.findMany({ select: { id: true, code: true, name: true, status: true }, orderBy: { code: 'asc' } }),
+    // Current machines only: removed (disabled) ones are left out.
+    prisma.machine.findMany({ where: { status: { not: 'DISABLED' } }, select: { id: true, code: true, name: true, status: true }, orderBy: { code: 'asc' } }),
     prisma.knittingDayEntry.findMany({
       where: { date, ...(query.machineId ? { run: scope } : {}) },
       select: { date: true, outputKg: true, yarnUsedKg: true, rollCount: true, dayKg: true, dayRolls: true, nightKg: true, nightRolls: true, run: { select: { machineId: true, ratePerKg: true } } },
@@ -91,7 +92,10 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
     work.set(machineId, machine);
     daily.set(key, day);
   };
+  // Removed machines' fabric is left out of the day totals too, so they match the machine rows.
+  const current = new Set(machines.map((m) => m.id));
   for (const entry of entries) {
+    if (!current.has(entry.run.machineId)) continue;
     const fabricKg = Number(entry.outputKg);
     const charges = entry.outputKg.mul(entry.run.ratePerKg).toDecimalPlaces(2, Prisma.Decimal.ROUND_HALF_UP);
     add(entry.run.machineId, entry.date, fabricKg, Number(entry.yarnUsedKg ?? entry.outputKg), entry.rollCount, charges);
@@ -103,7 +107,7 @@ export async function machineProductionReport(prisma: PrismaService, query: Mach
   }
   // A historical finish counts once, only when that run has no day entries.
   for (const run of oneGo)
-    if (run.finishedAt) {
+    if (run.finishedAt && current.has(run.machineId)) {
       add(
         run.machineId,
         run.finishedAt,

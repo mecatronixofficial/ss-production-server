@@ -1,3 +1,4 @@
+import { ensureFabricName } from '../common/fabric-names';
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { FabricDeliveryDestination, FabricProductionFlow, FabricSource, Prisma, ProcessDeliveryDestination, Role } from '@prisma/client';
 import { fabricFlowView } from './fabric-flow-view';
@@ -682,7 +683,7 @@ export class ProductionService {
             source: FabricSource.STOCK,
             knittingMillType: dto.millType,
             yarnItemCode: itemCode,
-            fabricType: type.fabricType.trim(),
+            fabricType: await ensureFabricName(tx, type.fabricType),
             fabricDiameter: type.fabricDiameter.trim(),
             fabricGsm: type.fabricGsm?.trim() || null,
             yarnWarehouseId: dto.warehouseId,

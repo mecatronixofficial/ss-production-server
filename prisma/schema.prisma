@@ -148,6 +148,9 @@ model Supplier {
   /// Links a mill's purchases to the existing receipt and payable ledger.
   millId           String?            @unique
   mill             Mill?              @relation(fields: [millId], references: [id], onDelete: Restrict)
+  /// The party this is the purchase account of (one per party).
+  partyId          String?            @unique
+  party            Party?             @relation(fields: [partyId], references: [id], onDelete: Restrict)
   paymentTerms     String?
   openingBalance   Decimal            @default(0) @db.Decimal(14, 2)
   active           Boolean            @default(true)
@@ -181,6 +184,9 @@ model Textile {
   openingBalance Decimal            @default(0) @db.Decimal(14, 2)
   notes          String?
   active         Boolean            @default(true)
+  /// The party this is the sales account of (one per party).
+  partyId        String?            @unique
+  party          Party?             @relation(fields: [partyId], references: [id], onDelete: Restrict)
   sales          Sale[]
   moneyTxns      MoneyTransaction[]
   createdAt      DateTime           @default(now())
@@ -190,6 +196,37 @@ model Textile {
 }
 
 /// Outside mills that perform knitting, dyeing and/or compacting work (the "Mill Details" master).
+/// A party: one firm you buy from, sell to and give job work to. Entered once on the Parties page; its distributor
+/// (Supplier), mill and textile records are kept in step with it, so purchases, production and sales all use it.
+model Party {
+  id              String    @id @default(uuid())
+  /// PTY-00001, assigned on create.
+  code            String    @unique
+  name            String
+  /// The name in lower case with single spaces, to find a party however its name is typed.
+  nameKey         String
+  contactPerson   String?
+  mobile          String?
+  alternateMobile String?
+  email           String?
+  gst             String?
+  address         String?
+  city            String?
+  state           String?
+  paymentTerms    String?
+  notes           String?
+  active          Boolean   @default(true)
+  supplier        Supplier?
+  mill            Mill?
+  textile         Textile?
+  createdAt       DateTime  @default(now())
+  updatedAt       DateTime  @updatedAt
+
+  @@index([nameKey])
+  @@index([gst])
+  @@index([active, name])
+}
+
 model Mill {
   id              String   @id @default(uuid())
   code            String   @unique
@@ -210,6 +247,9 @@ model Mill {
   updatedAt       DateTime @updatedAt
 
   purchaseSupplier Supplier?
+  /// The party this is the job-work record of (one per party).
+  partyId          String?   @unique
+  party            Party?    @relation(fields: [partyId], references: [id], onDelete: Restrict)
 
   @@index([active, name])
 }
@@ -220,6 +260,8 @@ model Warehouse {
   name             String
   location         String?
   active           Boolean                @default(true)
+  /// The one warehouse every page opens on and new entries go into unless another is picked.
+  isDefault        Boolean                @default(false)
   stockTxns        StockTransaction[]
   purchaseReceipts PurchaseReceipt[]
   purchaseOrders   PurchaseOrder[]
@@ -233,6 +275,8 @@ model Warehouse {
   createdAt        DateTime               @default(now())
   updatedAt        DateTime               @updatedAt
   yarnReceipts     YarnReceipt[]
+  storeItems       StoreItem[]
+  storeChallans    StoreChallan[]
 }
 
 model Employee {
@@ -254,25 +298,32 @@ model Employee {
 }
 
 model Machine {
-  id           String        @id @default(uuid())
-  code         String        @unique
+  id           String           @id @default(uuid())
+  code         String           @unique
   name         String
   department   String
   type         String?
-  /// No longer limits what a machine is given: work is assigned by task and recorded day by day.
-  capacityKg   Decimal?      @db.Decimal(12, 3)
+  /// Cylinder diameter in inches, e.g. 30.
+  dia          String?
+  /// Needle gauge (GG), e.g. 24.
+  gauge        String?
+  /// The yarn the machine is normally loaded with (KG): a knitting job starts each machine with it, changeable there.
+  capacityKg   Decimal?         @db.Decimal(12, 3)
   /// Knitting charge per KG of fabric; each run starts with it and can change it.
-  ratePerKg    Decimal?      @db.Decimal(12, 2)
+  ratePerKg    Decimal?         @db.Decimal(12, 2)
   manufacturer String?
   purchaseDate DateTime?
-  status       MachineStatus @default(IDLE)
+  status       MachineStatus    @default(IDLE)
   operatorId   String?
-  operator     Employee?     @relation("MachineOperator", fields: [operatorId], references: [id])
+  operator     Employee?        @relation("MachineOperator", fields: [operatorId], references: [id])
   knittingRuns KnittingRun[]
+  knitMachines KnitJobMachine[]
+  knitEntries  KnitEntry[]
+  stops        MachineStop[]
   /// Repairs, spares, needles, oil, service and power spent on this machine.
   expenses     Expense[]
-  createdAt    DateTime      @default(now())
-  updatedAt    DateTime      @updatedAt
+  createdAt    DateTime         @default(now())
+  updatedAt    DateTime         @updatedAt
 }
 
 /// The two 12-hour shifts machines run in: Day 9 AM–9 PM, Night 9 PM–9 AM.
@@ -1174,10 +1225,360 @@ model YarnReceiptLine {
   weightKg   Decimal     @db.Decimal(14, 3)
   /// As written on the mill's DC, to check the godown's weight against.
   dcWeightKg Decimal?    @db.Decimal(14, 3)
+  /// Worked out from amount ÷ weight (rounded) for stock value; the amount is what was entered.
   ratePerKg  Decimal?    @db.Decimal(12, 2)
+  /// The price of this count as entered (the whole line, not per KG).
+  amount     Decimal?    @db.Decimal(14, 2)
   /// The yarn code (01SS26) this count is in stock as.
   itemCode   String      @unique
   stockTxnId String?
 
   @@index([receiptId])
+}
+
+/// The yarn count master (24'S, 36'S VL): what the yarn received form offers. A new count on a receipt is added here.
+model YarnCount {
+  id        String   @id @default(uuid())
+  /// As written: 24'S.
+  name      String
+  /// The name without spaces or apostrophes, so 24S and 24 'S are the same count.
+  key       String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@index([active, name])
+}
+
+/// The fabric name master (Single jersey, Rib): what the knitting start form offers. A new name typed there is added.
+model FabricName {
+  id        String   @id @default(uuid())
+  /// As written: Single jersey.
+  name      String
+  /// The name in lower case without spaces, so "Single Jersey" and "single  jersey" are one name.
+  key       String   @unique
+  active    Boolean  @default(true)
+  createdAt DateTime @default(now())
+  updatedAt DateTime @default(now()) @updatedAt
+
+  @@index([active, name])
+}
+
+/// The four stores of the warehouse. Every item received into a store gets a code of that store's own series.
+enum StoreSection {
+  YARN
+  GREY_FABRIC
+  FINISHED_FABRIC
+  MATERIAL
+}
+
+/// RECEIVED: material came into a store (each line is a new item with a new code). DELIVERY: items went out.
+enum StoreChallanKind {
+  RECEIVED
+  DELIVERY
+}
+
+/// What an item's price is per: each KG, or each bag / roll / piece.
+enum StoreRateOn {
+  KG
+  UNIT
+}
+
+/// One lot received into a store under its own code (e.g. `YN26-0001`): name, weight, bags / rolls and price, and how
+/// much of it is still in the store. Followed by its code through every challan.
+model StoreItem {
+  id           String             @id @default(uuid())
+  code         String             @unique
+  section      StoreSection
+  /// The warehouse it is kept in: the one its received challan came into.
+  warehouseId  String?
+  warehouse    Warehouse?         @relation(fields: [warehouseId], references: [id])
+  name         String
+  /// BAG, ROLL, BOX, CONE, PCS…: what the count is of.
+  unit         String
+  weightKg     Decimal            @db.Decimal(14, 3)
+  count        Int                @default(0)
+  balanceKg    Decimal            @db.Decimal(14, 3)
+  balanceCount Int                @default(0)
+  rate         Decimal?           @db.Decimal(14, 2)
+  rateOn       StoreRateOn        @default(KG)
+  notes        String?
+  lines        StoreChallanLine[] @relation("StoreItemLines")
+  createdAt    DateTime           @default(now())
+  updatedAt    DateTime           @updatedAt
+  knitJobYarns KnitJobYarn[]
+  dyeLotGreys  DyeLotGrey[]
+
+  @@index([section, createdAt])
+  @@index([warehouseId, section])
+}
+
+/// A received challan (into a store) or a delivery challan (out of it), numbered automatically.
+model StoreChallan {
+  id          String             @id @default(uuid())
+  challanNo   String             @unique
+  kind        StoreChallanKind
+  section     StoreSection
+  warehouseId String?
+  warehouse   Warehouse?         @relation(fields: [warehouseId], references: [id])
+  date        DateTime
+  /// Received from (supplier / mill) or delivered to.
+  party       String
+  /// The party's own DC / bill number, on a received challan.
+  partyRef    String?
+  vehicleNo   String?
+  notes       String?
+  /// Made by another module, e.g. `KNIT:<job id>` for yarn issued to and fabric made by knitting; cancelled there.
+  source      String?
+  createdById String?
+  lines       StoreChallanLine[]
+  createdAt   DateTime           @default(now())
+
+  @@index([kind, date])
+  @@index([section, date])
+  @@index([warehouseId, section, date])
+}
+
+model StoreChallanLine {
+  id        String       @id @default(uuid())
+  challanId String
+  challan   StoreChallan @relation(fields: [challanId], references: [id], onDelete: Cascade)
+  itemId    String
+  item      StoreItem    @relation("StoreItemLines", fields: [itemId], references: [id])
+  weightKg  Decimal      @db.Decimal(14, 3)
+  count     Int          @default(0)
+  rate      Decimal?     @db.Decimal(14, 2)
+  amount    Decimal?     @db.Decimal(16, 2)
+
+  @@index([challanId])
+  @@index([itemId])
+}
+
+/// RUNNING: on its machines, fabric entered shift by shift. COMPLETED: the fabric went into the grey fabric store.
+enum KnitJobStatus {
+  RUNNING
+  COMPLETED
+}
+
+/// A knitting job (e.g. `KJ26-0001`): yarn taken by code from the yarn store, the fabric to knit, and the machines it
+/// runs on. Fabric is entered per machine, per shift; completing it puts the fabric into the grey fabric store.
+model KnitJob {
+  id              String           @id @default(uuid())
+  jobNo           String           @unique
+  status          KnitJobStatus    @default(RUNNING)
+  fabricName      String
+  dia             String?
+  gauge           String?
+  gsm             String?
+  loopLength      String?
+  colour          String?
+  notes           String?
+  startDate       DateTime         @db.Date
+  /// The shift it started in, on `startDate`.
+  startShift      KnittingShift    @default(DAY)
+  /// Stock moves as it is knitted: yarn leaves the yarn store and fabric enters the grey fabric store with every
+  /// fabric entry (the challans are kept in step). Off for jobs from before, which took all their yarn at the start
+  /// and put their fabric in when completed.
+  liveStock       Boolean          @default(false)
+  completedAt     DateTime?        @db.Date
+  /// Store challans: the yarn issued, the fabric received and (on completion) unused yarn returned.
+  issueChallanId  String?
+  fabricChallanId String?
+  returnChallanId String?
+  yarnReturnKg    Decimal?         @db.Decimal(14, 3)
+  createdById     String?
+  machines        KnitJobMachine[]
+  yarns           KnitJobYarn[]
+  entries         KnitEntry[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+
+  @@index([status])
+}
+
+model KnitJobMachine {
+  id           String         @id @default(uuid())
+  jobId        String
+  job          KnitJob        @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  machineId    String
+  machine      Machine        @relation(fields: [machineId], references: [id])
+  /// The fabric this machine knits on the job (machines on one job can knit different fabric). Empty on jobs from
+  /// before: the job's fabric then. Dia and GG are the machine's when the job started.
+  fabricName   String?
+  dia          String?
+  gauge        String?
+  gsm          String?
+  loopLength   String?
+  /// The yarn loaded on this machine at the start (KG), its capacity by default. When set on a job's machines, the
+  /// job's yarn is their sum and leaves the yarn store at the start, so the store shows only what is left for others.
+  yarnKg       Decimal?       @db.Decimal(14, 3)
+  /// Of `yarnKg`, the balance yarn taken off this machine back into the yarn store when it finished its part; what is
+  /// neither fabric nor returned is its waste.
+  yarnReturnKg Decimal?       @db.Decimal(14, 3)
+  /// The grey fabric item (GF code) this machine's fabric goes into on a live-stock job; machines knitting the same
+  /// fabric share one.
+  fabricItemId String?
+  /// Why it stopped. MAINTENANCE, BREAKDOWN, POWER (electric off) or OTHER: paused, it stays on the job to run again.
+  /// DONE (or empty, on stops from before): its part of the job is finished.
+  stopReason   String?
+  stopNote     String?
+  /// Set when the machine is stopped (on its own, or when the job is completed).
+  stoppedAt    DateTime?
+  /// The production day and shift it stopped in.
+  stopDate     DateTime?      @db.Date
+  stopShift    KnittingShift?
+  /// Fabric weighed off this machine in all, entered when it stops; overrides the sum of its shift entries.
+  finalKg      Decimal?       @db.Decimal(14, 3)
+  finalRolls   Int?
+
+  @@unique([jobId, machineId])
+  @@index([machineId, stoppedAt])
+}
+
+/// A machine switched off, kept as a record: maintenance, breakdown, electric off (POWER) or another reason, from
+/// when it went off until it ran (or was back in service) again. `jobId`: the knitting job it was on, if any.
+model MachineStop {
+  id          String    @id @default(uuid())
+  machineId   String
+  machine     Machine   @relation(fields: [machineId], references: [id], onDelete: Cascade)
+  jobId       String?
+  jobNo       String?
+  reason      String
+  note        String?
+  startedAt   DateTime  @default(now())
+  /// Empty while it is still off.
+  endedAt     DateTime?
+  createdById String?
+  createdAt   DateTime  @default(now())
+
+  @@index([machineId, startedAt])
+  @@index([machineId, endedAt])
+}
+
+model KnitJobYarn {
+  id       String    @id @default(uuid())
+  jobId    String
+  job      KnitJob   @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  itemId   String
+  item     StoreItem @relation(fields: [itemId], references: [id])
+  weightKg Decimal   @db.Decimal(14, 3)
+  count    Int       @default(0)
+
+  @@index([jobId])
+}
+
+/// Fabric one machine knitted for a job in one shift of one day.
+model KnitEntry {
+  id          String        @id @default(uuid())
+  jobId       String
+  job         KnitJob       @relation(fields: [jobId], references: [id], onDelete: Cascade)
+  machineId   String
+  machine     Machine       @relation(fields: [machineId], references: [id])
+  date        DateTime      @db.Date
+  shift       KnittingShift
+  fabricKg    Decimal       @db.Decimal(14, 3)
+  rolls       Int           @default(0)
+  notes       String?
+  createdById String?
+  createdAt   DateTime      @default(now())
+  updatedAt   DateTime      @updatedAt
+
+  @@unique([jobId, machineId, date, shift])
+  @@index([date])
+  @@index([machineId, date])
+}
+
+/// AT_DYEING: grey fabric sent to the dyeing mill (delivery challan). DYED: dyed fabric received into the warehouse
+/// (received challan). AT_COMPACTING: sent on to compacting (delivery challan). COMPLETED: compacted fabric received
+/// into the finished fabric store (received challan).
+enum DyeLotStatus {
+  AT_DYEING
+  /// Dyed fabric back in the warehouse on a received challan, waiting to go to compacting.
+  DYED
+  AT_COMPACTING
+  COMPLETED
+}
+
+/// A dyeing lot: grey fabric (GF codes) sent to a dyeing mill in one colour, its dyed fabric sent on to compacting,
+/// and the compacted fabric received into the finished fabric store (an FF code). Each step keeps its weight, so the
+/// dyeing loss (grey − dyed) and compacting loss (dyed − finished) are on record.
+model DyeLot {
+  id         String       @id @default(uuid())
+  /// DL26-0001.
+  lotNo      String       @unique
+  status     DyeLotStatus @default(AT_DYEING)
+  fabricName String
+  colour     String
+  shade      String?
+  /// Dye or process, e.g. Reactive, Bleach, Peach finish.
+  process    String?
+  notes      String?
+
+  /// Knitting charge per KG of this lot's grey fabric, set on the Fabric profit page (Sales & Money); when empty,
+  /// the knitting machines' rate is used.
+  knittingRatePerKg Decimal? @db.Decimal(12, 2)
+
+  dyeingMill      String
+  dyeingMillRef   String?
+  dyeingRatePerKg Decimal? @db.Decimal(12, 2)
+  sentDate        DateTime @db.Date
+  greyKg          Decimal  @db.Decimal(14, 3)
+  greyRolls       Int      @default(0)
+
+  dyedDate      DateTime? @db.Date
+  dyedKg        Decimal?  @db.Decimal(14, 3)
+  dyedRolls     Int?
+  dyeingCharge  Decimal?  @db.Decimal(14, 2)
+  dyeingNotes   String?
+  /// The dyed fabric's received challan into the warehouse (one item).
+  dyedChallanId String?
+  /// The dyeing company's own DC no for the dyed fabric (sent straight on to compacting).
+  dyedMillRef   String?
+  /// DT26-0001: the company's transfer challan, dyeing company → compacting company, made when dyeing is completed.
+  transferNo    String?   @unique
+  /// The compacting company's inward no (dyed fabric in) and outward no (finished fabric back out).
+  compactingInwardNo  String?
+  compactingOutwardNo String?
+  /// CC26-0001: the company's compacting-completed challan (company use only), made when compacting is completed.
+  finishNo            String?   @unique
+
+  compactingMill      String?
+  compactingMillRef   String?
+  compactingRatePerKg Decimal?  @db.Decimal(12, 2)
+  compactingSentDate  DateTime? @db.Date
+  /// The delivery challan the dyed fabric left the warehouse on for compacting (made here, or picked).
+  compactingChallanId String?
+
+  finishedDate      DateTime? @db.Date
+  finishedKg        Decimal?  @db.Decimal(14, 3)
+  finishedRolls     Int?
+  finishedGsm       String?
+  finishedWidth     String?
+  compactingCharge  Decimal?  @db.Decimal(14, 2)
+  compactingNotes   String?
+  /// The finished fabric's received challan (one FF item).
+  finishedChallanId String?
+
+  createdById String?
+  greys       DyeLotGrey[]
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  @@index([status])
+  @@index([sentDate])
+}
+
+/// Grey fabric a dyeing lot took: an item of the grey fabric store, on the delivery challan from its warehouse.
+model DyeLotGrey {
+  id        String    @id @default(uuid())
+  lotId     String
+  lot       DyeLot    @relation(fields: [lotId], references: [id], onDelete: Cascade)
+  itemId    String
+  item      StoreItem @relation(fields: [itemId], references: [id])
+  weightKg  Decimal   @db.Decimal(14, 3)
+  rolls     Int       @default(0)
+  challanId String?
+
+  @@index([lotId])
+  @@index([itemId])
 }

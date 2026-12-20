@@ -865,7 +865,8 @@ export function reportDefinitions(prisma: PrismaService, money: MoneyService): R
       async build(range, ctx) {
         const r = between(range);
         const [machines, days, oneGo, finished, firstRun] = await Promise.all([
-          prisma.machine.findMany({ select: { id: true, code: true, name: true, type: true, status: true }, orderBy: { code: 'asc' } }),
+          // Current machines only: removed (disabled) ones are left out.
+          prisma.machine.findMany({ where: { status: { not: 'DISABLED' } }, select: { id: true, code: true, name: true, type: true, status: true }, orderBy: { code: 'asc' } }),
           prisma.knittingDayEntry.findMany({
             where: { date: r },
             select: { date: true, outputKg: true, rollCount: true, yarnUsedKg: true, run: { select: { machineId: true, ratePerKg: true } } },

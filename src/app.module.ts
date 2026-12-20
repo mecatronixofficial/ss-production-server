@@ -22,6 +22,9 @@ import { SalesModule } from './sales/sales.module';
 import { KnittingModule } from './knitting/knitting.module';
 import { TasksModule } from './tasks/tasks.module';
 import { SearchModule } from './search/search.module';
+import { StoreModule } from './store/store.module';
+import { KnitModule } from './knit/knit.module';
+import { DyeingModule } from './dyeing/dyeing.module';
 
 @Module({
   imports: [
@@ -45,6 +48,9 @@ import { SearchModule } from './search/search.module';
     KnittingModule,
     TasksModule,
     SearchModule,
+    StoreModule,
+    KnitModule,
+    DyeingModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

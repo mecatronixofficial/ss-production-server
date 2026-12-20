@@ -154,7 +154,7 @@ export class SalesService {
     const [distributors, textiles, warehouses] = await Promise.all([
       this.prisma.supplier.findMany({ where: { active: true }, select: party, orderBy: { name: 'asc' } }),
       this.prisma.textile.findMany({ where: { active: true }, select: { ...party, city: true }, orderBy: { name: 'asc' } }),
-      this.prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } }),
+      this.prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true, isDefault: true }, orderBy: [{ isDefault: 'desc' }, { code: 'asc' }] }),
     ]);
     return { distributors, textiles, warehouses };
   }

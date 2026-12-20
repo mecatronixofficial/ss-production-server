@@ -24,6 +24,7 @@ const mill: Mill = {
   paymentTerms: '30 Days',
   notes: null,
   active: true,
+  partyId: null,
   createdAt: new Date(),
   updatedAt: new Date(),
 };
@@ -118,6 +119,7 @@ describe('purchasing from mills', () => {
     expect(result.mills).toEqual([mill]);
     expect(result.suppliers).toEqual([{ id: 'distributor-id' }]);
     expect(db.supplier.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true, millId: null } }));
-    expect(db.mill.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true } }));
+    // A party's mill is bought from as the party's distributor record, so only mills outside a party (or without one) show.
+    expect(db.mill.findMany).toHaveBeenCalledWith(expect.objectContaining({ where: { active: true, OR: [{ partyId: null }, { party: { supplier: { is: null } } }] } }));
   });
 });

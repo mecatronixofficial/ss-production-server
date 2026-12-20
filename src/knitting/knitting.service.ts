@@ -137,7 +137,7 @@ export class KnittingService {
         orderBy: { code: 'asc' },
       }),
       this.prisma.employee.findMany({ where: { active: true }, select: { id: true, code: true, name: true, department: true, mobile: true, shift: true }, orderBy: { name: 'asc' } }),
-      this.prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { code: 'asc' } }),
+      this.prisma.warehouse.findMany({ where: { active: true }, select: { id: true, code: true, name: true, isDefault: true }, orderBy: [{ isDefault: 'desc' }, { code: 'asc' }] }),
       this.prisma.knittingRun.findMany({ where: { status: 'RUNNING' }, select: { machineId: true } }),
     ]);
     return {

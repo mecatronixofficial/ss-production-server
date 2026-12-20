@@ -397,6 +397,15 @@ describe('Knitting several fabric types from one yarn', () => {
       // The yarn's latest movement, then "kept in another unit?" (no).
       stockTransaction: { findFirst: jest.fn().mockResolvedValueOnce({ itemName: "36'S VL" }).mockResolvedValueOnce(null) },
       yarnReceiptLine: { findUnique: jest.fn().mockResolvedValue({ ratePerKg: new Prisma.Decimal(260) }) },
+      // The fabric name master gives back the name as typed (a new name).
+      fabricName: (() => {
+        let last = '';
+        return {
+          createMany: jest.fn().mockImplementation(({ data }: { data: Array<{ name: string }> }) => ((last = data[0].name), Promise.resolve({ count: 1 }))),
+          findUniqueOrThrow: jest.fn().mockImplementation(() => Promise.resolve({ id: 'fn', name: last, active: true })),
+          update: jest.fn(),
+        };
+      })(),
       fabricProductionFlow: {
         findMany: jest.fn().mockImplementation(({ where }: { where: { flowNo?: unknown; id?: { in: string[] } } }) =>
           Promise.resolve(where.id ? created.filter((f) => where.id!.in.includes(f.id as string)).map((f) => ({ ...flow(), ...f, expenses: [], deliveries: [], lots: [] })) : created.map((f) => ({ flowNo: f.flowNo }))),

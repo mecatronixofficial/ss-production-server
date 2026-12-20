@@ -40,6 +40,7 @@ export class PrismaExceptionFilter implements ExceptionFilter {
       case 'P2000':
         return [HttpStatus.BAD_REQUEST, 'A value is too long for its field'];
       case 'P2024':
+      case 'P2037':
         return [HttpStatus.SERVICE_UNAVAILABLE, 'The server is busy. Please retry in a moment.'];
       case 'P2028':
         return [HttpStatus.SERVICE_UNAVAILABLE, 'The request took too long and nothing was saved. Please retry.'];

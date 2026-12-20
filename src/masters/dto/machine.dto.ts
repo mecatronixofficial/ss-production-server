@@ -8,7 +8,11 @@ export class MachineDto {
   /** Machines are knitting machines; Knitting when left out. */
   @IsOptional() @IsString() @IsNotEmpty() department?: string;
   @IsOptional() @IsString() type?: string;
-  /** Kept from when machines were loaded up to a capacity; work is no longer limited by it. */
+  /** Cylinder diameter in inches. */
+  @IsOptional() @IsString() dia?: string;
+  /** Needle gauge (GG). */
+  @IsOptional() @IsString() gauge?: string;
+  /** The yarn the machine is normally loaded with (KG): each knitting job starts it with this much. */
   @IsOptional() @IsNumber() @Min(0.001) capacityKg?: number;
   /** Knitting charge per KG of fabric. */
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) ratePerKg?: number;

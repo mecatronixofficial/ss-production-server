@@ -35,9 +35,9 @@ export class MastersService {
    * Each row carries its open purchase orders, last order date and balance payable
    * (opening balance + value received − paid, as in the Supplier report).
    */
-  async suppliers() {
+  async suppliers(where: Prisma.SupplierWhereInput = { millId: null }) {
     const [suppliers, received, paid, open, lastOrders] = await Promise.all([
-      this.prisma.supplier.findMany({ where: { millId: null }, orderBy: [{ active: 'desc' }, { name: 'asc' }] }),
+      this.prisma.supplier.findMany({ where, orderBy: [{ active: 'desc' }, { name: 'asc' }] }),
       this.prisma.$queryRaw<Array<{ supplierId: string; value: number }>>`
         SELECT po."supplierId" AS "supplierId", COALESCE(SUM(ri."quantity" * poi."rate"), 0)::float8 AS "value"
         FROM "PurchaseReceiptItem" ri
@@ -431,7 +431,10 @@ export class MastersService {
     return this.prisma.$transaction(async (tx) => {
       // Every machine is a knitting machine taking a 240 KG load unless it says otherwise.
       const created = await tx.machine.create({ data: { ...d, department: d.department ?? 'Knitting', capacityKg: d.capacityKg ?? 240 } });
-      if (isOutageStatus(created.status)) await this.notifyOutage(tx, created, created.status);
+      if (isOutageStatus(created.status)) {
+        await this.notifyOutage(tx, created, created.status);
+        await tx.machineStop.create({ data: { machineId: created.id, reason: created.status } });
+      }
       return created;
     });
   }
@@ -444,6 +447,9 @@ export class MastersService {
       if (existing.status !== updated.status) {
         if (isOutageStatus(updated.status)) await this.notifyOutage(tx, updated, updated.status);
         else if (isOutageStatus(existing.status)) await this.notifyOutageOver(tx, updated, 'Machine back in service');
+        // Kept as a record: maintenance or breakdown from now, until it is back in service.
+        if (isOutageStatus(existing.status)) await tx.machineStop.updateMany({ where: { machineId: id, endedAt: null }, data: { endedAt: new Date() } });
+        if (isOutageStatus(updated.status)) await tx.machineStop.create({ data: { machineId: id, reason: updated.status } });
       }
       return updated;
     });
@@ -607,8 +613,22 @@ export class MastersService {
     return this.prisma.employee.update({ where: { id }, data });
   }
 
+  /** Every warehouse, the default one first. */
   warehouses() {
-    return this.prisma.warehouse.findMany({ orderBy: { code: 'asc' } });
+    return this.prisma.warehouse.findMany({ orderBy: [{ isDefault: 'desc' }, { code: 'asc' }] });
+  }
+
+  /** Makes one warehouse the default: every page opens on it and new entries go into it unless another is picked. */
+  async setDefaultWarehouse(id: string) {
+    const warehouse = await this.prisma.warehouse.findUnique({ where: { id } });
+    if (!warehouse) throw new NotFoundException('Warehouse not found');
+    if (!warehouse.active) throw new BadRequestException(`${warehouse.code} is inactive: reactivate it before making it the default`);
+    if (warehouse.isDefault) return warehouse;
+    const [, updated] = await this.prisma.$transaction([
+      this.prisma.warehouse.updateMany({ where: { isDefault: true }, data: { isDefault: false } }),
+      this.prisma.warehouse.update({ where: { id }, data: { isDefault: true } }),
+    ]);
+    return updated;
   }
 
   /**
@@ -637,10 +657,10 @@ export class MastersService {
    * `used` says whether it has any history: only an unused warehouse can be deleted.
    */
   async warehouseSummary() {
-    const [warehouses, positions, incoming, incomingFabric] = await Promise.all([
+    const [warehouses, positions, incoming, incomingFabric, store] = await Promise.all([
       this.prisma.warehouse.findMany({
-        orderBy: [{ active: 'desc' }, { code: 'asc' }],
-        include: { _count: { select: { stockTxns: true, purchaseReceipts: true, purchaseOrders: true } } },
+        orderBy: [{ isDefault: 'desc' }, { active: 'desc' }, { code: 'asc' }],
+        include: { _count: { select: { stockTxns: true, purchaseReceipts: true, purchaseOrders: true, storeItems: true, storeChallans: true } } },
       }),
       this.stockPositions(),
       // Open purchase orders on their way to each warehouse.
@@ -653,6 +673,13 @@ export class MastersService {
       this.prisma.fabricFlowDelivery.groupBy({
         by: ['warehouseId'],
         where: { warehouseId: { not: null }, destination: 'WAREHOUSE', receivedAt: null },
+        _count: { _all: true },
+      }),
+      // What each warehouse's stores (yarn, grey, finished, materials) hold now.
+      this.prisma.storeItem.groupBy({
+        by: ['warehouseId', 'section'],
+        where: { warehouseId: { not: null }, OR: [{ balanceKg: { gt: 0 } }, { balanceCount: { gt: 0 } }] },
+        _sum: { balanceKg: true, balanceCount: true },
         _count: { _all: true },
       }),
     ]);
@@ -668,13 +695,20 @@ export class MastersService {
         const material = (byCategory[p.category] ??= {});
         material[p.unit] = (material[p.unit] ?? 0) + p.balance;
       }
+      const stores = store
+        .filter((row) => row.warehouseId === warehouse.id)
+        .map((row) => ({ section: row.section, items: row._count._all, kg: Number(row._sum.balanceKg ?? 0), count: row._sum.balanceCount ?? 0 }));
       return {
         ...warehouse,
+        /** Store stock by section, e.g. [{ section: 'YARN', items: 4, kg: 1200, count: 48 }]. */
+        stores,
+        storeItems: stores.reduce((t, row) => t + row.items, 0),
+        storeKg: Math.round(stores.reduce((t, row) => t + row.kg, 0) * 1000) / 1000,
         totals,
         byCategory,
         itemCount: held.length,
         incomingOrders: incomingBy.get(warehouse.id) ?? 0,
-        used: _count.stockTxns + _count.purchaseReceipts + _count.purchaseOrders > 0,
+        used: _count.stockTxns + _count.purchaseReceipts + _count.purchaseOrders + _count.storeItems + _count.storeChallans > 0,
       };
     });
   }
@@ -693,15 +727,26 @@ export class MastersService {
     const code = d.code.trim().toUpperCase();
     const clash = await this.prisma.warehouse.findFirst({ where: { code: { equals: code, mode: 'insensitive' } }, select: { name: true } });
     if (clash) throw new ConflictException(`Code ${code} is already used by ${clash.name}`);
-    return this.prisma.warehouse.create({ data: { code, name: d.name.trim(), location: d.location?.trim() || null } });
+    // The first warehouse is the default until another is picked.
+    const hasDefault = await this.prisma.warehouse.count({ where: { isDefault: true } });
+    const created = await this.prisma.warehouse.create({ data: { code, name: d.name.trim(), location: d.location?.trim() || null } });
+    return d.isDefault || !hasDefault ? this.setDefaultWarehouse(created.id) : created;
   }
 
   async updateWarehouse(id: string, d: UpdateWarehouseDto) {
     const warehouse = await this.prisma.warehouse.findUnique({ where: { id } });
     if (!warehouse) throw new NotFoundException('Warehouse not found');
+    if (d.active === false && warehouse.isDefault) {
+      throw new BadRequestException(`${warehouse.code} is the default warehouse: make another one the default before deactivating it`);
+    }
     if (d.active === false && warehouse.active) {
       // Stock left in an inactive warehouse could no longer be issued or moved.
       const held = (await this.warehouseSummary()).find((w) => w.id === id);
+      if (held?.storeItems) {
+        throw new BadRequestException(
+          `${warehouse.code} still holds ${held.storeKg} KG in ${held.storeItems} code(s). Deliver that stock before deactivating it.`,
+        );
+      }
       if (held?.itemCount) {
         throw new BadRequestException(
           `${warehouse.code} still holds ${describeTotals(held.totals)} in ${held.itemCount} item(s). Move or issue that stock before deactivating it.`,
@@ -731,13 +776,14 @@ export class MastersService {
   async deleteWarehouse(id: string) {
     const warehouse = await this.prisma.warehouse.findUnique({
       where: { id },
-      include: { _count: { select: { stockTxns: true, purchaseReceipts: true, purchaseOrders: true } } },
+      include: { _count: { select: { stockTxns: true, purchaseReceipts: true, purchaseOrders: true, storeChallans: true } } },
     });
     if (!warehouse) throw new NotFoundException('Warehouse not found');
-    const { stockTxns, purchaseReceipts, purchaseOrders } = warehouse._count;
-    if (stockTxns || purchaseReceipts || purchaseOrders) {
+    if (warehouse.isDefault) throw new ConflictException(`${warehouse.code} is the default warehouse: make another one the default before deleting it`);
+    const { stockTxns, purchaseReceipts, purchaseOrders, storeChallans } = warehouse._count;
+    if (stockTxns || purchaseReceipts || purchaseOrders || storeChallans) {
       throw new ConflictException(
-        `${warehouse.code} has history (${stockTxns} stock movement(s), ${purchaseReceipts} goods receipt(s), ${purchaseOrders} purchase order(s)). Deactivate it instead.`,
+        `${warehouse.code} has history (${stockTxns + storeChallans} stock movement(s) / challan(s), ${purchaseReceipts} goods receipt(s), ${purchaseOrders} purchase order(s)). Deactivate it instead.`,
       );
     }
     await this.prisma.warehouse.delete({ where: { id } });

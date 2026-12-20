@@ -7,6 +7,8 @@ export class WarehouseDto {
   code!: string;
   @IsString() @IsNotEmpty() @MaxLength(80) name!: string;
   @IsOptional() @IsString() @MaxLength(120) location?: string | null;
+  /** Make it the default warehouse straight away. */
+  @IsOptional() @IsBoolean() isDefault?: boolean;
 }
 
 export class UpdateWarehouseDto {

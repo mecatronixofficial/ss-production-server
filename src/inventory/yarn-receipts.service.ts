@@ -1,18 +1,26 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException, Optional } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
 import { PrismaService } from '../prisma/prisma.service';
 import { AuthUser } from '../common/auth-user';
 import { batchCode, documentNo } from '../common/numbering';
 import { checkText, packageTotal } from '../common/packages';
 import { InventoryService } from './inventory.service';
+import { PartiesService } from '../masters/parties.service';
+import { nameKey } from '../finance/money-rules';
 import { yarnUsage } from './yarn-usage';
-import { YarnReceiptDto, YarnReceiptLineDto } from './dto/yarn-receipt.dto';
+import { ensureYarnCount, yarnCountKey, yarnCountName } from '../common/yarn-counts';
+import { YarnCountDto, YarnReceiptDto, YarnReceiptLineDto } from './dto/yarn-receipt.dto';
 
 /** Stock movements of a yarn receipt point back to it. */
 export const YARN_RECEIPT = 'YARN_RECEIPT';
 
 const n = (value: Prisma.Decimal | number | null | undefined) => (value === null || value === undefined ? null : Number(value));
 const round = (value: number, digits = 3) => Math.round(value * 10 ** digits) / 10 ** digits;
+/** A line's price as stored: the amount entered (or rate × weight from older clients) and the rate worked out from it. */
+const priceOf = (line: YarnReceiptLineDto) => {
+  const amount = line.amount ?? (line.ratePerKg === undefined || line.ratePerKg === null ? null : round(line.ratePerKg * line.weightKg, 2));
+  return { amount, ratePerKg: amount === null ? null : round(amount / line.weightKg, 2) };
+};
 
 /** Bags as written on a DC ("30+9", "12") and their total; null when none were given. */
 export const bagTotal = packageTotal;
@@ -58,6 +66,8 @@ export class YarnReceiptsService {
   constructor(
     private prisma: PrismaService,
     private inventory: InventoryService,
+    /** Adds a supplier typed on a delivery to the Parties list. */
+    @Optional() private parties?: PartiesService,
   ) {}
 
   /**
@@ -104,6 +114,7 @@ export class YarnReceiptsService {
           weightKg: n(line.weightKg)!,
           dcWeightKg: n(line.dcWeightKg),
           ratePerKg: opts.prices ? n(line.ratePerKg) : null,
+          lineAmount: opts.prices ? n(line.amount) : null,
           itemCode: line.itemCode,
           stockTxnId: line.stockTxnId,
         })),
@@ -131,6 +142,7 @@ export class YarnReceiptsService {
             weightKg: n(item.quantity)!,
             dcWeightKg: n(item.dcQuantity),
             ratePerKg: opts.prices ? n(item.purchaseOrderItem.rate) : null,
+            lineAmount: null as number | null,
             itemCode: item.purchaseOrderItem.itemCode,
             stockTxnId: null as string | null,
           })),
@@ -141,13 +153,13 @@ export class YarnReceiptsService {
     const usage = await yarnUsage(this.prisma, rows.map((r) => r.itemCode));
     // Each delivery's received challan: the stock challan its movements went on, or a purchase order's goods receipt.
     const challans = await this.challansOf(rows.map((r) => r.stockTxnId));
-    const register = rows.map(({ stockTxnId, ...r }) => {
+    const register = rows.map(({ stockTxnId, lineAmount, ...r }) => {
       const s = r.itemCode ? usage.get(r.itemCode) : undefined;
       const bill = stockTxnId ? challans.get(stockTxnId) : undefined;
       return {
         ...r,
         challan: r.source === 'PURCHASE' ? { kind: 'GRN' as const, id: r.receiptId, no: r.receiptNo } : bill ? { kind: 'STOCK' as const, id: bill.id, no: bill.billNo } : null,
-        amount: r.ratePerKg === null ? null : round(r.ratePerKg * r.weightKg, 2),
+        amount: lineAmount ?? (r.ratePerKg === null ? null : round(r.ratePerKg * r.weightKg, 2)),
         inStockKg: s ? s.inStockKg : null,
         /** Given to knitting, less what came back: the yarn knitting has. */
         toKnittingKg: s ? s.toKnittingKg : null,
@@ -199,19 +211,32 @@ export class YarnReceiptsService {
     };
   }
 
+  /** The party (from the Parties master) with this name, or null when the name is not a party. */
+  async party(name: string) {
+    const key = nameKey(name);
+    if (!key) return null;
+    return this.prisma.party.findFirst({
+      where: { nameKey: key },
+      select: { id: true, code: true, name: true, contactPerson: true, mobile: true, alternateMobile: true, email: true, gst: true, address: true, city: true, state: true, paymentTerms: true, notes: true, active: true },
+    });
+  }
+
   /** Mills, agents and counts used before, for the entry form's suggestions. */
   async directory() {
-    const [receipts, lines, suppliers, ordered] = await Promise.all([
+    const [receipts, counts, suppliers, parties] = await Promise.all([
       this.prisma.yarnReceipt.findMany({ select: { millName: true, agentName: true }, orderBy: { receivedAt: 'desc' }, take: 500 }),
-      this.prisma.yarnReceiptLine.findMany({ select: { count: true }, distinct: ['count'], take: 300 }),
-      this.prisma.supplier.findMany({ select: { name: true }, orderBy: { name: 'asc' } }),
-      this.prisma.purchaseOrderItem.findMany({ where: { category: 'YARN' }, select: { itemName: true }, distinct: ['itemName'], take: 300 }),
+      this.prisma.yarnCount.findMany({ where: { active: true }, select: { name: true } }),
+      this.prisma.supplier.findMany({ where: { active: true, millId: null }, select: { name: true }, orderBy: { name: 'asc' } }),
+      this.parties?.names() ?? Promise.resolve([] as string[]),
     ]);
     const unique = (values: Array<string | null | undefined>) => [...new Map(values.filter((v): v is string => !!v?.trim()).map((v) => [v.trim().toUpperCase(), v.trim()])).values()].sort((a, b) => a.localeCompare(b));
     return {
-      mills: unique([...receipts.map((r) => r.millName), ...suppliers.map((s) => s.name)]),
+      /** Parties first-class: every active party, plus names used on earlier deliveries. */
+      mills: unique([...parties, ...receipts.map((r) => r.millName), ...suppliers.map((s) => s.name)]),
+      parties,
       agents: unique(receipts.map((r) => r.agentName)),
-      counts: unique([...lines.map((l) => l.count), ...ordered.map((o) => o.itemName)]),
+      /** The yarn count master: a count typed that is not here is added when the receipt is saved. */
+      counts: counts.map((c) => c.name).sort((a, b) => a.localeCompare(b, undefined, { numeric: true })),
     };
   }
 
@@ -227,6 +252,7 @@ export class YarnReceiptsService {
     this.assertDate(receivedAt);
     const created = await this.prisma.$transaction(async (tx) => {
       await this.assertWarehouse(tx, dto.warehouseId);
+      await this.countsOf(tx, dto);
       const receipt = await tx.yarnReceipt.create({
         data: {
           receiptNo: await documentNo(tx, 'YR', receivedAt),
@@ -246,6 +272,7 @@ export class YarnReceiptsService {
       });
       return tx.yarnReceipt.findUniqueOrThrow({ where: { id: receipt.id }, include: receiptInclude });
     });
+    await this.parties?.ensureByName(dto.millName);
     return this.view(created, opts);
   }
 
@@ -261,6 +288,7 @@ export class YarnReceiptsService {
       const current = await tx.yarnReceipt.findUnique({ where: { id }, include: { lines: true } });
       if (!current) throw new NotFoundException('Yarn receipt not found');
       await this.assertWarehouse(tx, dto.warehouseId);
+      await this.countsOf(tx, dto);
       const receipt = await tx.yarnReceipt.update({
         where: { id },
         data: { receivedAt, dcNo: dto.dcNo, millName: dto.millName, agentName: agentOf(dto.agentName), warehouseId: dto.warehouseId, vehicleNo: dto.vehicleNo || null, notes: dto.notes || null },
@@ -287,7 +315,7 @@ export class YarnReceiptsService {
             bagCount: bagTotal(line.bags),
             weightKg: line.weightKg,
             dcWeightKg: line.dcWeightKg ?? null,
-            ...(opts.prices ? { ratePerKg: line.ratePerKg ?? null } : {}),
+            ...(opts.prices ? priceOf(line) : {}),
             ...(restock ? { stockTxnId: (await this.stockIn(tx, receipt, old.itemCode, line, user)).id } : {}),
           },
         });
@@ -300,6 +328,7 @@ export class YarnReceiptsService {
       });
       return tx.yarnReceipt.findUniqueOrThrow({ where: { id }, include: receiptInclude });
     });
+    await this.parties?.ensureByName(dto.millName);
     return this.view(updated, opts);
   }
 
@@ -317,6 +346,77 @@ export class YarnReceiptsService {
     return { ok: true };
   }
 
+  /** Each line's count as the master writes it; a count not in the master yet is added to it. */
+  private async countsOf(tx: Prisma.TransactionClient, dto: YarnReceiptDto) {
+    for (const line of dto.lines) {
+      line.count = await ensureYarnCount(tx, line.count);
+      if (!line.count) throw new BadRequestException('Enter the count of every line');
+    }
+  }
+
+  /** The yarn count master, with how many received lines use each count. */
+  async counts() {
+    const [counts, used] = await Promise.all([
+      this.prisma.yarnCount.findMany({ orderBy: { name: 'asc' } }),
+      this.prisma.yarnReceiptLine.groupBy({ by: ['count'], _count: { _all: true }, _sum: { weightKg: true } }),
+    ]);
+    const usage = new Map<string, { lines: number; kg: number }>();
+    for (const u of used) {
+      const key = yarnCountKey(u.count);
+      const t = usage.get(key) ?? { lines: 0, kg: 0 };
+      usage.set(key, { lines: t.lines + u._count._all, kg: round(t.kg + Number(u._sum.weightKg ?? 0)) });
+    }
+    return counts
+      .map((c) => ({ ...c, lines: usage.get(c.key)?.lines ?? 0, receivedKg: usage.get(c.key)?.kg ?? 0 }))
+      .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  }
+
+  async addCount(dto: YarnCountDto, user: AuthUser) {
+    const name = yarnCountName(dto.name);
+    const key = yarnCountKey(dto.name);
+    if (!key) throw new BadRequestException('Enter the count');
+    const existing = await this.prisma.yarnCount.findUnique({ where: { key } });
+    if (existing?.active) throw new ConflictException(`${existing.name} is already a count`);
+    const count = existing
+      ? await this.prisma.yarnCount.update({ where: { id: existing.id }, data: { active: true } })
+      : await this.prisma.yarnCount.create({ data: { name, key } });
+    await this.prisma.auditLog.create({ data: { actorId: user.id, action: 'YARN_COUNT_ADDED', module: 'godown', entity: 'YarnCount', entityId: count.id, newValue: { name: count.name } } });
+    return count;
+  }
+
+  /**
+   * Renames a count (only its spelling: 24S to 24'S; a different count is a new one) or hides it from the form.
+   * Receipts already entered keep the count as they were written.
+   */
+  async updateCount(id: string, dto: Partial<YarnCountDto> & { active?: boolean }, user: AuthUser) {
+    const current = await this.prisma.yarnCount.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('Yarn count not found');
+    const data: Prisma.YarnCountUpdateInput = {};
+    if (dto.name !== undefined) {
+      const key = yarnCountKey(dto.name);
+      if (!key) throw new BadRequestException('Enter the count');
+      const clash = key !== current.key && (await this.prisma.yarnCount.findUnique({ where: { key } }));
+      if (clash) throw new ConflictException(`${clash.name} is already a count`);
+      Object.assign(data, { name: yarnCountName(dto.name), key });
+    }
+    if (dto.active !== undefined) data.active = dto.active;
+    const count = await this.prisma.yarnCount.update({ where: { id }, data });
+    await this.prisma.auditLog.create({ data: { actorId: user.id, action: 'YARN_COUNT_UPDATED', module: 'godown', entity: 'YarnCount', entityId: id, previousValue: { name: current.name, active: current.active }, newValue: { name: count.name, active: count.active } } });
+    return count;
+  }
+
+  /** Deletes a count no yarn was received under (in the register or the yarn store); a used one can only be hidden. */
+  async removeCount(id: string, user: AuthUser) {
+    const current = await this.prisma.yarnCount.findUnique({ where: { id } });
+    if (!current) throw new NotFoundException('Yarn count not found');
+    const used = (await this.counts()).find((c) => c.id === id)?.lines ?? 0;
+    const inStore = await this.prisma.storeItem.count({ where: { section: 'YARN', name: { equals: current.name, mode: 'insensitive' } } });
+    if (used || inStore) throw new ConflictException(`${current.name} has yarn received under it: hide it instead`);
+    await this.prisma.yarnCount.delete({ where: { id } });
+    await this.prisma.auditLog.create({ data: { actorId: user.id, action: 'YARN_COUNT_DELETED', module: 'godown', entity: 'YarnCount', entityId: id, previousValue: { name: current.name } } });
+    return { ok: true };
+  }
+
   private async addLine(tx: Prisma.TransactionClient, receipt: { id: string; receivedAt: Date; dcNo: string; millName: string; agentName: string | null; warehouseId: string }, line: YarnReceiptLineDto, user: AuthUser, opts: { prices: boolean }) {
     const itemCode = await batchCode(tx, receipt.receivedAt);
     const txn = await this.stockIn(tx, receipt, itemCode, line, user);
@@ -328,7 +428,7 @@ export class YarnReceiptsService {
         bagCount: bagTotal(line.bags),
         weightKg: line.weightKg,
         dcWeightKg: line.dcWeightKg ?? null,
-        ratePerKg: opts.prices ? (line.ratePerKg ?? null) : null,
+        ...(opts.prices ? priceOf(line) : { ratePerKg: null, amount: null }),
         itemCode,
         stockTxnId: txn.id,
       },
@@ -395,7 +495,7 @@ export class YarnReceiptsService {
       ...receipt,
       /** The delivery's received challan, to print or share. */
       challan: bill ? { id: bill.id, no: bill.billNo } : null,
-      lines: receipt.lines.map((l) => ({ ...l, weightKg: n(l.weightKg)!, dcWeightKg: n(l.dcWeightKg), ratePerKg: opts.prices ? n(l.ratePerKg) : null })),
+      lines: receipt.lines.map((l) => ({ ...l, weightKg: n(l.weightKg)!, dcWeightKg: n(l.dcWeightKg), ratePerKg: opts.prices ? n(l.ratePerKg) : null, amount: opts.prices ? (n(l.amount) ?? (l.ratePerKg === null ? null : round(Number(l.ratePerKg) * Number(l.weightKg), 2))) : null })),
     };
   }
 }

@@ -11,12 +11,31 @@ import { EmployeeDto, UpdateEmployeeDto } from './dto/employee.dto';
 import { UpdateWarehouseDto, WarehouseDto } from './dto/warehouse.dto';
 import { MillDto, UpdateMillDto } from './dto/mill.dto';
 import { TextileDto, UpdateTextileDto } from './dto/textile.dto';
+import { PartyDto, UpdatePartyDto } from './dto/party.dto';
+import { PartiesService } from './parties.service';
 
 @Controller('masters')
 @UseGuards(AuthGuard('jwt'), RolesGuard)
 @Roles(Role.SUPERADMIN, Role.ADMIN)
 export class MastersController {
-  constructor(private s: MastersService) {}
+  constructor(
+    private s: MastersService,
+    private parties: PartiesService,
+  ) {}
+
+  /** Every party (one per firm: buy from, sell to, job work) with its net balance. */
+  @Get('parties') partyList() {
+    return this.parties.list();
+  }
+  @Get('parties/next-code') async nextPartyCode() {
+    return { code: await this.parties.nextCode() };
+  }
+  @Post('parties') createParty(@Body() d: PartyDto) {
+    return this.parties.create(d);
+  }
+  @Patch('parties/:id') updateParty(@Param('id', ParseUUIDPipe) id: string, @Body() d: UpdatePartyDto) {
+    return this.parties.update(id, d);
+  }
 
   @Get('suppliers') suppliers() {
     return this.s.suppliers();
@@ -123,6 +142,10 @@ export class MastersController {
   }
   @Patch('warehouses/:id') updateWarehouse(@Param('id', ParseUUIDPipe) id: string, @Body() d: UpdateWarehouseDto) {
     return this.s.updateWarehouse(id, d);
+  }
+  /** Admins: the warehouse every page opens on. */
+  @Post('warehouses/:id/default') setDefaultWarehouse(@Param('id', ParseUUIDPipe) id: string) {
+    return this.s.setDefaultWarehouse(id);
   }
   @Delete('warehouses/:id') deleteWarehouse(@Param('id', ParseUUIDPipe) id: string) {
     return this.s.deleteWarehouse(id);

@@ -85,7 +85,8 @@ export async function buildMachineShiftReport(prisma: PrismaService, requested: 
   const scope = range.machineId ? { machineId: range.machineId } : {};
   const [machines, runs] = await Promise.all([
     prisma.machine.findMany({
-      where: range.machineId ? { id: range.machineId } : {},
+      // Current machines only: removed (disabled) ones are left out.
+      where: range.machineId ? { id: range.machineId } : { status: { not: 'DISABLED' } },
       select: {
         id: true,
         code: true,

@@ -1,5 +1,5 @@
 import { Transform, Type } from 'class-transformer';
-import { ArrayMaxSize, ArrayMinSize, IsArray, IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
+import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsNotEmpty, IsNumber, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
 
@@ -13,7 +13,10 @@ export class YarnReceiptLineDto {
   @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001) @Max(9_999_999) weightKg!: number;
   /** As written on the mill's DC, when it differs or to check against. */
   @IsOptional() @IsNumber({ maxDecimalPlaces: 3 }) @Min(0.001) @Max(9_999_999) dcWeightKg?: number;
+  /** Older clients: price per KG. Ignored when `amount` is given. */
   @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }) @Min(0) ratePerKg?: number;
+  /** The price of this count: the whole line, as on the bill (admins). */
+  @IsOptional() @IsNumber({ maxDecimalPlaces: 2 }, { message: 'Price can have at most 2 decimals' }) @Min(0) @Max(1e11) amount?: number;
 }
 
 /** A yarn delivery as the register keeps it: date, the mill's DC, mill, agent and its counts. */
@@ -27,4 +30,15 @@ export class YarnReceiptDto {
   @IsOptional() @Transform(trim) @IsString() @MaxLength(40) vehicleNo?: string;
   @IsOptional() @Transform(trim) @IsString() @MaxLength(500) notes?: string;
   @IsArray() @ArrayMinSize(1, { message: 'Add at least one count' }) @ArrayMaxSize(30) @ValidateNested({ each: true }) @Type(() => YarnReceiptLineDto) lines!: YarnReceiptLineDto[];
+}
+
+/** A count for the yarn count master, e.g. 24'S or 36'S VL. */
+export class YarnCountDto {
+  @Transform(trim) @IsString() @IsNotEmpty({ message: 'Enter the count' }) @MaxLength(120) name!: string;
+}
+
+/** Renames a count or hides it from the form (active: false). */
+export class UpdateYarnCountDto {
+  @IsOptional() @Transform(trim) @IsString() @IsNotEmpty({ message: 'Enter the count' }) @MaxLength(120) name?: string;
+  @IsOptional() @IsBoolean() active?: boolean;
 }

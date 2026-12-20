@@ -23,7 +23,7 @@ export async function documentNo(db: DbClient, prefix: string, date = new Date()
 }
 
 /** Increments and returns a named counter (made at 1 the first time). */
-async function nextSequence(db: DbClient, key: string) {
+export async function nextSequence(db: DbClient, key: string) {
   const [row] = await db.$queryRaw<Array<{ value: number }>>`
     INSERT INTO "DocumentSequence" ("key", "value", "updatedAt")
     VALUES (${key}, 1, NOW())

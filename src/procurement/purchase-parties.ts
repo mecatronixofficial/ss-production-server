@@ -37,6 +37,11 @@ export async function resolvePurchaseSupplier(tx: Prisma.TransactionClient, part
   await lockKeys(tx, `mill-purchase:${party.millId}`);
   const mill = await tx.mill.findFirst({ where: { id: party.millId, active: true } });
   if (!mill) throw new BadRequestException('Select an active mill');
+  // A mill that is part of a party buys on the party's purchase account.
+  if (mill.partyId) {
+    const partyAccount = await tx.supplier.findFirst({ where: { partyId: mill.partyId }, include: { mill: true } });
+    if (partyAccount) return partyAccount;
+  }
   const data = millSupplierData(mill);
   return tx.supplier.upsert({
     where: { millId: mill.id },

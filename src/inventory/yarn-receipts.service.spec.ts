@@ -19,6 +19,7 @@ describe('Yarn received register', () => {
   const setup = () => {
     let sequence = 0;
     const lines: Array<Record<string, unknown>> = [];
+    const master = new Map<string, string>();
     const tx = {
       $queryRaw: jest.fn().mockImplementation(() => Promise.resolve([{ value: ++sequence }])),
       warehouse: { findFirst: jest.fn().mockResolvedValue({ id: 'wh' }) },
@@ -33,6 +34,14 @@ describe('Yarn received register', () => {
         }),
       },
       auditLog: { create: jest.fn() },
+      // The count master: what was added, by key.
+      yarnCount: {
+        createMany: jest.fn().mockImplementation(({ data }: { data: Array<{ name: string; key: string }> }) => {
+          for (const d of data) if (!master.has(d.key)) master.set(d.key, d.name);
+        }),
+        findUniqueOrThrow: jest.fn().mockImplementation(({ where }: { where: { key: string } }) => Promise.resolve({ id: `count-${where.key}`, name: master.get(where.key), active: true })),
+        update: jest.fn(),
+      },
     };
     const inventory = { createTxn: jest.fn().mockImplementation((data: { itemCode: string }) => Promise.resolve({ id: `txn-${data.itemCode}` })) };
     const db = {

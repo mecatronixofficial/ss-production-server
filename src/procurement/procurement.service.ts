@@ -190,8 +190,9 @@ export class ProcurementService {
   async context() {
     const [suppliers, mills, warehouses] = await Promise.all([
       this.prisma.supplier.findMany({ where: { active: true, millId: null }, orderBy: { name: 'asc' } }),
-      this.prisma.mill.findMany({ where: { active: true }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
-      this.prisma.warehouse.findMany({ where: { active: true }, orderBy: { name: 'asc' } }),
+      // A party's mill is bought from as the party (its distributor record), so it isn't listed twice.
+      this.prisma.mill.findMany({ where: { active: true, OR: [{ partyId: null }, { party: { supplier: { is: null } } }] }, select: { id: true, code: true, name: true }, orderBy: { name: 'asc' } }),
+      this.prisma.warehouse.findMany({ where: { active: true }, orderBy: [{ isDefault: 'desc' }, { name: 'asc' }] }),
     ]);
     return { suppliers, mills, warehouses };
   }
